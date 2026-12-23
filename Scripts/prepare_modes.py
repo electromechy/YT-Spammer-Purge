@@ -8,11 +8,17 @@ import Scripts.validation as validation
 import Scripts.auth as auth
 import Scripts.operations as operations
 import Scripts.files as files
-import Scripts.filter_variables as filter
 
-from Scripts.confusablesCustom import confusable_regex, normalize
-from base64 import b85decode as b64decode
-import pathlib
+from Scripts.confusablesCustom import confusable_regex
+
+# We'll need to dynamically import the filter variables module. We'll use the full path so it works with the exe pyinstaller version too.
+import importlib
+filterPath = os.path.join(os.getcwd(), "SpamPurge_Resources", "Filters", "filter_variables.py")
+spec = importlib.util.spec_from_file_location("filter", filterPath)
+filter = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(filter)
+
+
 
 ##########################################################################################
 ################################## FILTERING MODES #######################################
@@ -201,7 +207,7 @@ def prepare_filter_mode_ID(scanMode, config):
     if config['channel_ids_to_filter'] != "ask":
       pass
     else:
-      input("\nPress Enter to continue...")
+      input("\nPress Enter to Continue...")
 
   return inputtedSpammerChannelID, None
 
@@ -271,10 +277,13 @@ def prepare_filter_mode_non_ascii(scanMode, config):
 
 # Auto smart mode
 def prepare_filter_mode_smart(scanMode, config, miscData, sensitive=False):
+  # Get spam lists and version info
   rootDomainList = miscData.resources['rootDomainList']
   spamDomainsList = miscData.spamLists['spamDomainsList'] # List of domains from crowd sourced list
-  #spamThreadsList = miscData.spamLists['spamThreadsList'] # List of filters associated with spam threads from crowd sourced list
+  spamThreadsList = miscData.spamLists['spamThreadsList'] # List of filters associated with spam threads from crowd sourced list
   spamAccountsList = miscData.spamLists['spamAccountsList'] # List of mentioned instagram/telegram scam accounts from crowd sourced list
+  spamListsVersion = miscData.spamLists['latestLocalVersion']
+  
   utf_16 = "utf-8"
   if config['filter_mode'] == "autosmart":
     pass
@@ -293,6 +302,7 @@ def prepare_filter_mode_smart(scanMode, config, miscData, sensitive=False):
       print(f" > {F.LIGHTRED_EX}NOTE:{S.R} In sensitive mode, {F.LIGHTRED_EX}expect more false positives{S.R}. Recommended to run this AFTER regular Auto Smart Mode.\n")
     input("Press Enter to Begin Scanning...")
     print ("\033[A                                     \033[A") # Erases previous line
+    
   print("  Loading Filters  [                              ]", end="\r")
 
   # Create Variables
@@ -366,6 +376,12 @@ def prepare_filter_mode_smart(scanMode, config, miscData, sensitive=False):
     'cashRegex': cashRegex,
   }
 
+  accompanyingLinkSpamDict = {
+    'accompanyingLinkSpamPhrasesList': filter.accompanyingLinkSpamPhrasesList,
+    'notSpecial': filter.notSpecial,
+    'videoLinkRegex': re.compile(r"((?:https?:)?\/\/)?((?:www|m)\.)?((?:youtube\.com|youtu.be))(\/(?:[\w\-]+\?v=|embed\/|v\/)?)([\w\-]+)(\S+)?"),
+  }
+
   print("  Loading Filters  [======                        ]", end="\r")
 
   # Compile regex with upper case, otherwise many false positive character matches
@@ -395,15 +411,35 @@ def prepare_filter_mode_smart(scanMode, config, miscData, sensitive=False):
   print("  Loading Filters  [===================           ]", end="\r")
 
   spamListExpressionsList = []
-  # Prepare spam domain regex
-  for domain in spamDomainsList:
-    spamListExpressionsList.append(confusable_regex(domain.upper().replace(".", "⚫"), include_character_padding=False).replace("(?:⚫)", "(?:[^a-zA-Z0-9 ]{1,2})"))
-  for account in spamAccountsList:
-    spamListExpressionsList.append(confusable_regex(account.upper(), include_character_padding=True).replace(m, a))
-  # for thread in spamThreadsList:
-  #   spamListExpressionsList.append(confusable_regex(thread.upper(), include_character_padding=True).replace(m, a))
-  print("  Loading Filters  [======================        ]", end="\r")
-  spamListCombinedRegex = re.compile('|'.join(spamListExpressionsList))
+  spamThreadsExpressionsList = []
+  combinedCompiledFilename = "spamListCombinedRegex"
+  threadsCompiledFilename = "spamThreadsRegex"
+  
+  ### Prepare spam lists ###
+  
+  # Get compiled regex from files if available
+  spamListCombinedRegex = files.read_compiled_regex_pickle(fileNameBase=combinedCompiledFilename, latestListVersion = spamListsVersion)
+  spamThreadsRegex = files.read_compiled_regex_pickle(fileNameBase=threadsCompiledFilename, latestListVersion = spamListsVersion)
+  
+  # If no pre-compiled regex available, compile it and save to file for later
+  if not spamListCombinedRegex:
+    print("  Compiling domain and account lists, this only needs to be done after lists are updated...")
+    print("  Loading Filters  [=======================       ]", end="\r")
+    for domain in spamDomainsList:
+      spamListExpressionsList.append(confusable_regex(domain.upper().replace(".", "⚫"), include_character_padding=False).replace("(?:⚫)", "(?:[^a-zA-Z0-9 ]{1,2})"))
+    for account in spamAccountsList:
+      spamListExpressionsList.append(confusable_regex(account.upper(), include_character_padding=True).replace(m, a))
+    spamListCombinedRegex = re.compile('|'.join(spamListExpressionsList))
+    files.save_compiled_regex_pickle(compiled_input=spamListCombinedRegex, latestListVersion=spamListsVersion, fileNameBase="spamListCombinedRegex")
+    
+  if not spamThreadsRegex:
+    print("  Compiling spam thread lists, this only needs to be done after lists are updated...")
+    print("  Loading Filters  [==========================    ]", end="\r")
+    for spamName in spamThreadsList:
+      #spamListExpressionsList.append(confusable_regex(thread.upper(), include_character_padding=True).replace(m, a)) #With Confusables
+      spamThreadsExpressionsList.append(re.escape(spamName.lower())) #Exact lowercase match
+      spamThreadsRegex = re.compile('|'.join(spamThreadsExpressionsList))
+    files.save_compiled_regex_pickle(compiled_input=spamThreadsRegex, latestListVersion=spamListsVersion, fileNameBase="spamThreadsRegex")
 
   # Prepare Multi Language Detection
   turkish = 'ÇçŞşĞğİ'
@@ -439,7 +475,10 @@ def prepare_filter_mode_smart(scanMode, config, miscData, sensitive=False):
     'sensitiveRootDomainRegex': sensitiveRootDomainRegex,
     'unicodeCategoriesStrip': unicodeCategoriesStrip,
     'spamListCombinedRegex': spamListCombinedRegex,
-    'threadFiltersDict': threadFiltersDict
+    'spamThreadsRegex': spamThreadsRegex,
+    'threadFiltersDict': threadFiltersDict,
+    'accompanyingLinkSpamDict': accompanyingLinkSpamDict,
+    'comboDict': filter.comboDict
     }
   print("                                                                 ") # Erases line that says "loading filters"
 
@@ -459,7 +498,7 @@ def recover_deleted_comments(config):
   print(f"> This is {F.YELLOW}only possible if you have stored the comment IDs{S.R} of the deleted comments, \n   such as {F.YELLOW}having kept the log file{S.R} of that session.")
   print("> If you don't have the comment IDs you can't recover the comments, and there is no way to find them. \n")
 
-  recoveryList = files.parse_comment_list(config, recovery=True)
+  recoveryList, listFileName = files.parse_comment_list(config, recovery=True)
   if recoveryList == "MainMenu":
     return "MainMenu"
 
@@ -531,7 +570,7 @@ def delete_comment_list(config):
 
 
     while valid == False:
-      input(F"\nNext, follow the process by loading {F.YELLOW}the same comment list/log you used before{S.R}. Press Enter to continue...")
+      input(F"\nNext, follow the process by loading {F.YELLOW}the same comment list/log you used before{S.R}. Press Enter to Continue...")
       removalList, listFileNameBase = files.parse_comment_list(config, removal=True, returnFileName=True)
       if removalList == "MainMenu":
         return "MainMenu"
@@ -567,7 +606,7 @@ def delete_comment_list(config):
 
     print(f"\n {F.LIGHTCYAN_EX}----------------------- Loaded Saved Comment List Status -----------------------{S.R}")
     print(f" {F.LIGHTGREEN_EX}{prevRemovedNum} removed{S.R}  |  {F.YELLOW}{prevNotRemovedNum} not removed yet{S.R}  |  {F.LIGHTRED_EX}{prevFailedNum} failed to be removed{S.R}")
-    input("\n Press Enter to continue...")
+    input("\n Press Enter to Continue...")
 
     # Set removal list based on previous save
     removalList = list(remainingCommentsSet)
@@ -649,7 +688,7 @@ def delete_comment_list(config):
   ### Handle Results ###
   if len(failedCommentsList) > 0:
     print(f"\n{F.LIGHTRED_EX}Warning!{S.R} {len(failedCommentsList)} comments apparently failed to be removed. They'll be saved to be tried later.")
-    input("\nPress Enter to continue...")
+    input("\nPress Enter to Continue...")
     failedCommentsSet = set(failedCommentsList)
   else:
     failedCommentsSet = set()
